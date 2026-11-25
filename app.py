@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
+import time
 from html import unescape
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -19,6 +21,38 @@ app = Flask(__name__, static_folder="static", static_url_path="")
 MAX_URL_LEN = 2048
 TMP_ROOT = Path(tempfile.gettempdir()) / "baixar-video"
 TMP_ROOT.mkdir(parents=True, exist_ok=True)
+
+
+def _ffmpeg_path() -> str | None:
+    """ffmpeg do sistema ou o que vem no pacote imageio-ffmpeg (o Render não tem ffmpeg instalado)."""
+    p = shutil.which("ffmpeg")
+    if p:
+        return p
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+FFMPEG = _ffmpeg_path()
+
+
+def _cleanup_tmp(max_age_s: int = 1800) -> None:
+    """Apaga arquivos baixados antigos: antes o disco do servidor enchia e tudo dava erro 500."""
+    now = time.time()
+    for p in TMP_ROOT.glob("*"):
+        try:
+            if p.is_file() and now - p.stat().st_mtime > max_age_s:
+                p.unlink()
+        except OSError:
+            pass
+
+
+def _err(e: Exception) -> str:
+    """Mensagem de erro nunca vazia (antes vinha só 'Erro no download: ')."""
+    msg = str(e).strip().split("\n")[-1][:280]
+    return f"{type(e).__name__}: {msg}" if msg else type(e).__name__
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -54,6 +88,8 @@ def _ydl_opts(extra: dict | None = None, data: dict | None = None) -> dict:
         opts["http_headers"] = headers
     # curl_cffi (já nas dependências): reduz bloqueio de bot no YouTube/X.
     opts.setdefault("impersonate", "chrome")
+    if FFMPEG:
+        opts.setdefault("ffmpeg_location", FFMPEG)
     return opts
 
 
@@ -127,12 +163,23 @@ def _parse_media_from_html(page_url: str, html: str) -> dict | None:
     """Parse direct mp4/m3u8 / KVS video_url from HTML."""
     candidates: list[str] = []
 
+    # KVS: "function/0/https://…" vem embaralhado; desembaralha com o license_code (mesmo código do yt-dlp)
+    lic = re.search(r"""license_code\s*[:=]\s*['"](\$?\d+)['"]""", html, re.I)
     for m in re.finditer(
-        r"""video_(?:alt_)?url\s*:\s*['"]([^'"]+)['"]""",
+        r"""video_(?:alt_)?url\d*\s*[:=]\s*['"]([^'"]+)['"]""",
         html,
         re.I,
     ):
-        candidates.append(unescape(m.group(1)))
+        v = unescape(m.group(1))
+        if v.startswith("function/"):
+            if not lic:
+                continue
+            try:
+                from yt_dlp.extractor.generic import GenericIE
+                v = GenericIE._kvs_get_real_url(v, lic.group(1))
+            except Exception:
+                continue
+        candidates.append(v)
 
     for m in re.finditer(
         r"""<(?:source|video)[^>]+src=["']([^"']+)["']""",
@@ -297,11 +344,12 @@ def api_info():
         msg = str(e).split("\n")[-1][:300]
         return jsonify({"ok": False, "error": f"Não consegui ler esse link. {msg}"}), 422
     except Exception as e:  # noqa: BLE001
-        return jsonify({"ok": False, "error": f"Erro: {e}"}), 500
+        return jsonify({"ok": False, "error": f"Erro: {_err(e)}"}), 500
 
 
 @app.post("/api/download")
 def api_download():
+    _cleanup_tmp()
     data = request.get_json(silent=True) or {}
     try:
         url = _clean_url(data.get("url", ""))
@@ -348,7 +396,7 @@ def api_download():
         # fall through to HTML / server download
         pass
     except Exception as e:  # noqa: BLE001
-        return jsonify({"ok": False, "error": f"Erro: {e}"}), 500
+        return jsonify({"ok": False, "error": f"Erro: {_err(e)}"}), 500
 
     # 2) HTML fallback (KVS / embedded mp4) — video mode only
     # Many tube sites bind get_file tokens to IP/cookies, so we PROXY through this server
@@ -416,16 +464,19 @@ def api_download():
             }
         ), 422
     except Exception as e:  # noqa: BLE001
-        return jsonify({"ok": False, "error": f"Erro no download: {e}"}), 500
+        return jsonify({"ok": False, "error": f"Erro no download: {_err(e)}"}), 500
 
     filename = _safe_name(info.get("title"), path.suffix.lstrip(".") or "mp4")
-    return send_file(
+    resp = send_file(
         path,
         as_attachment=True,
         download_name=filename,
         mimetype="application/octet-stream",
         max_age=0,
     )
+    # apaga o arquivo do servidor assim que terminar de enviar
+    resp.call_on_close(lambda p=path: p.unlink(missing_ok=True))
+    return resp
 
 
 @app.post("/api/proxy")
@@ -448,14 +499,13 @@ def api_proxy():
 
     media_url = fb["url"]
     filename = _safe_name(fb.get("title"), fb.get("ext") or "mp4")
-    origin = f"{urlparse(page_url).scheme}://{urlparse(page_url).netloc}"
+
 
     try:
         r = session.get(
             media_url,
             headers={
                 "Referer": page_url,
-                "Origin": origin,
                 "Accept": "*/*",
             },
             stream=True,

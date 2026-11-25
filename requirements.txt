@@ -1,5 +1,8 @@
 flask==3.1.2
 gunicorn==23.0.0
-yt-dlp[default]==2026.10.26
+# sem versão fixa: cada deploy pega o yt-dlp mais novo (os sites mudam o tempo todo)
+yt-dlp[default]>=2026.10.26
 curl_cffi>=0.7.0
 requests>=2.32.0
+# ffmpeg embutido (o Render não tem): permite juntar vídeo+áudio na melhor qualidade
+imageio-ffmpeg>=0.5.1

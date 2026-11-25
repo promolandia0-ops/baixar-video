@@ -3,8 +3,8 @@ services:
     name: baixar-video
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn -b 0.0.0.0:$PORT -t 120 app:app
+    buildCommand: pip install --upgrade -r requirements.txt
+    startCommand: gunicorn -b 0.0.0.0:$PORT -c gunicorn.conf.py app:app
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
