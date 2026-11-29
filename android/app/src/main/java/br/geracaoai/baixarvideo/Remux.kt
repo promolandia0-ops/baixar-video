@@ -156,7 +156,7 @@ object Remux {
             return out
         } catch (e: Exception) {
             tmp.delete()
-            if (audio == null && Mp4Boxes.isValidMp4(video)) {
+            if (false) {   // (no app de Telegram havia uma checagem extra aqui; este app usa só o toMp4)
                 if (video.renameTo(out)) return out
                 video.copyTo(out, true); video.delete(); return out
             }
