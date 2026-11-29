@@ -75,6 +75,7 @@ object Motor {
 
     fun baixar(c: Context, url: String, titulo: String? = null, headers: Map<String, String> = emptyMap()) {
         init(c)
+        if (url.trim().startsWith("magnet:", true)) { Torrent.adicionar(app, url.trim()); return }
         val u = url.trim().let { if (it.startsWith("http", true)) it else "https://$it" }
         val id = nextId++
         pedidos[id] = Pedido(u, titulo, headers)
@@ -83,7 +84,17 @@ object Motor {
         jobs[id] = scope.launch { vagas.withPermit { rodar(id) } }
     }
 
-    fun cancelar(id: Long) { jobs[id]?.cancel(); set(id) { if (it.estado == Estado.PRONTO) it else it.copy(estado = Estado.CANCELADO, velocidade = 0, msg = "Cancelado") } }
+    /** Item da lista criado por outro motor (torrent). */
+    fun novoItem(titulo: String, origem: String): Long {
+        val id = nextId++
+        pedidos[id] = Pedido(origem, null, emptyMap())
+        itens.update { listOf(Item(id, titulo, origem)) + it }
+        return id
+    }
+    fun atualizar(id: Long, f: (Item) -> Item) = set(id, f)
+    val aoCancelar = ConcurrentHashMap<Long, () -> Unit>()
+
+    fun cancelar(id: Long) { aoCancelar.remove(id)?.invoke(); jobs[id]?.cancel(); set(id) { if (it.estado == Estado.PRONTO) it else it.copy(estado = Estado.CANCELADO, velocidade = 0, msg = "Cancelado") } }
     fun tentarDeNovo(id: Long) {
         val p = pedidos[id] ?: return
         itens.update { l -> l.filter { it.id != id } }
@@ -175,7 +186,7 @@ object Motor {
     }
 
     // ------------------------------------------------------------------ Galeria
-    private fun criarNaGaleria(nome: String, mime: String): Uri {
+    internal fun criarNaGaleria(nome: String, mime: String): Uri {
         val v = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, nome)
             put(MediaStore.Video.Media.MIME_TYPE, mime)
@@ -185,10 +196,10 @@ object Motor {
         return app.contentResolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v)
             ?: throw IOException("Não consegui criar o arquivo na Galeria.")
     }
-    private fun liberar(uri: Uri) { app.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) }
-    private fun apagar(uri: Uri) { runCatching { app.contentResolver.delete(uri, null, null) } }
+    internal fun liberar(uri: Uri) { app.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) }
+    internal fun apagar(uri: Uri) { runCatching { app.contentResolver.delete(uri, null, null) } }
 
-    private fun nomeArquivo(titulo: String, ext: String): String {
+    internal fun nomeArquivo(titulo: String, ext: String): String {
         val t = titulo.replace(Regex("""[\\/:*?"<>|\n\r\t]"""), " ").replace(Regex("\\s+"), " ").trim().take(90).ifBlank { "video" }
         return "$t.$ext"
     }
@@ -196,7 +207,7 @@ object Motor {
         ct.contains("webm") -> "webm"; ct.contains("matroska") -> "mkv"; ct.contains("quicktime") -> "mov"; ct.contains("mp2t") -> "ts"
         else -> Regex("""\.(mp4|m4v|mkv|webm|mov|avi|flv|3gp|ts|wmv)(\?|#|$)""", RegexOption.IGNORE_CASE).find(url)?.groupValues?.get(1)?.lowercase() ?: "mp4"
     }
-    private fun mimeDe(ext: String) = when (ext) { "webm" -> "video/webm"; "mkv" -> "video/x-matroska"; "mov" -> "video/quicktime"; "ts" -> "video/mp2t"; "avi" -> "video/x-msvideo"; "3gp" -> "video/3gpp"; else -> "video/mp4" }
+    internal fun mimeDe(ext: String) = when (ext) { "webm" -> "video/webm"; "mkv" -> "video/x-matroska"; "mov" -> "video/quicktime"; "ts" -> "video/mp2t"; "avi" -> "video/x-msvideo"; "3gp" -> "video/3gpp"; else -> "video/mp4" }
     fun nomeDoLink(u: String) = runCatching { Uri.parse(u).lastPathSegment?.substringBeforeLast('.')?.takeIf { it.length > 2 } ?: Uri.parse(u).host }.getOrNull() ?: "vídeo"
 
     /** Mede a velocidade (média dos últimos ~2 s) e mostra na lista. */

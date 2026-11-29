@@ -31,6 +31,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,7 +81,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun links(t: String) = Regex("""https?://\S+""").findAll(t).map { it.value.trimEnd(')', ']', '.', ',', '"', '\'') }.distinct().toList()
+private fun links(t: String) = (Regex("""magnet:\?[^\s"'<>]+""", RegexOption.IGNORE_CASE).findAll(t).map { it.value } +
+    Regex("""https?://\S+""").findAll(t.replace(Regex("""magnet:\?[^\s"'<>]+""", RegexOption.IGNORE_CASE), " ")).map { it.value.trimEnd(')', ']', '.', ',', '"', '\'') })
+    .distinct().toList()
 
 @Composable
 private fun Tela(compartilhado: MutableStateFlow<String?>) {
@@ -118,10 +122,10 @@ private fun AbaBaixar(irDownloads: () -> Unit) {
     val ctx = LocalContext.current
     var texto by remember { mutableStateOf("") }
     val ls = remember(texto) { links(texto) }
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Baixar Vídeo", fontSize = 28.sp, fontWeight = FontWeight.Bold)
         Text("Cole o link do vídeo ou da página. Baixa com até 16 conexões ao mesmo tempo e salva direto na Galeria (Filmes/Baixar Vídeo).", color = Color(0xFFAAAAAA), fontSize = 14.sp)
-        OutlinedTextField(texto, { texto = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp), label = { Text("Links (um ou vários)") },
+        OutlinedTextField(texto, { texto = it }, Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 190.dp), label = { Text("Links ou magnet (um ou vários)") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton({
@@ -132,6 +136,8 @@ private fun AbaBaixar(irDownloads: () -> Unit) {
                 Icon(Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (ls.size > 1) "Baixar ${ls.size}" else "Baixar", fontSize = 17.sp)
             }
         }
+        if (ls.any { it.startsWith("magnet:", true) }) Text("🧲 Magnet (torrent): baixa só os vídeos, sem limite de velocidade, e coloca na Galeria. A velocidade depende de quantas pessoas têm o arquivo (seeds).",
+            color = Laranja, fontSize = 12.sp)
         Text("Dica: em qualquer app (navegador, Instagram, X…), toque em Compartilhar → Baixar Vídeo. Continua baixando com a tela apagada.",
             color = Color(0xFF888888), fontSize = 12.sp)
     }
