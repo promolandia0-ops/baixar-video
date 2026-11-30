@@ -76,6 +76,19 @@ object Motor {
     fun baixar(c: Context, url: String, titulo: String? = null, headers: Map<String, String> = emptyMap()) {
         init(c)
         if (url.trim().startsWith("magnet:", true)) { Torrent.adicionar(app, url.trim()); return }
+        // Post do X/Twitter: acha o vídeo pelo endpoint público de incorporação (sem login) e baixa cada um
+        if (Twitter.ehPost(url) && headers.isEmpty()) {
+            scope.launch {
+                val vs = runCatching { Twitter.videos(url) }.getOrDefault(emptyList())
+                if (vs.isEmpty()) withContext(Dispatchers.Main) { baixarDireto(url, titulo, headers) }
+                else withContext(Dispatchers.Main) { vs.forEach { v -> baixarDireto(v.url, titulo ?: v.titulo, mapOf("Referer" to "https://x.com/")) } }
+            }
+            return
+        }
+        baixarDireto(url, titulo, headers)
+    }
+
+    private fun baixarDireto(url: String, titulo: String?, headers: Map<String, String>) {
         val u = url.trim().let { if (it.startsWith("http", true)) it else "https://$it" }
         val id = nextId++
         pedidos[id] = Pedido(u, titulo, headers)
